@@ -33,27 +33,39 @@ export function TiltWell() {
       if (req) void Promise.resolve(req()).catch(() => {});
     };
     const ask = () => {
-      goFull();
-      if (gyroLock.current) return;
-      gyroLock.current = true;
-      sim.unlock();
-      const DOE = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
-      const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
-      const pending: Promise<string>[] = [];
-      if (typeof DOE.requestPermission === "function") pending.push(DOE.requestPermission());
-      if (typeof DME.requestPermission === "function") pending.push(DME.requestPermission());
-      if (pending.length === 0) {
-        sim.armPhone();
-        return;
+      if (!gyroLock.current) {
+        gyroLock.current = true;
+        sim.unlock();
+        const DOE = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+        const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
+        const pending: Promise<string>[] = [];
+        try {
+          if (typeof DME.requestPermission === "function") pending.push(DME.requestPermission());
+          if (typeof DOE.requestPermission === "function") pending.push(DOE.requestPermission());
+        } catch {
+          gyroLock.current = false;
+        }
+        if (gyroLock.current) {
+          if (pending.length === 0) sim.armPhone();
+          else {
+            void Promise.all(pending.map((task) => task.catch(() => "denied"))).then((results) => {
+              if (results.some((result) => result === "granted")) sim.armPhone();
+              else gyroLock.current = false;
+            });
+          }
+        }
       }
-      void Promise.all(pending.map((task) => task.catch(() => "denied"))).then((results) => {
-        if (results.some((result) => result === "granted")) sim.armPhone();
-        else gyroLock.current = false;
-      });
+      try {
+        goFull();
+      } catch {
+        /* fullscreen must not block tilt */
+      }
     };
     canvas.addEventListener("pointerdown", ask);
+    canvas.addEventListener("touchend", ask);
     return () => {
       canvas.removeEventListener("pointerdown", ask);
+      canvas.removeEventListener("touchend", ask);
       link.close();
       sim.stop();
       simRef.current = null;

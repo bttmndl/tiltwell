@@ -56,25 +56,11 @@ function screenAngle() {
   return typeof legacy === "number" ? legacy : 0;
 }
 
-/** Gravity components in the device plane: +x device-right, +y device-top. */
-function deviceGravity(gammaDeg: number, betaDeg: number) {
-  const g = clamp(gammaDeg, -89, 89) * DEG;
-  const b = clamp(betaDeg, -175, 175) * DEG;
-  return {
-    x: Math.sin(g),
-    y: -Math.sin(b),
-  };
-}
-
-/** Device-plane vector → screen space (+x right, +y down), angle clockwise. */
-function toScreen(devX: number, devY: number, angleDeg: number) {
-  const t = angleDeg * DEG;
+function rotateDown(x: number, y: number, angleDeg: number) {
+  const t = ((((angleDeg % 360) + 360) % 360) * Math.PI) / 180;
   const c = Math.cos(t);
   const s = Math.sin(t);
-  return {
-    x: devX * c + devY * s,
-    y: devX * s - devY * c,
-  };
+  return { x: x * c + y * s, y: -x * s + y * c };
 }
 
 function roundRect(
@@ -573,9 +559,12 @@ export class WellSim {
       return { x: this.sensorX, y: this.sensorY };
     }
     if (this.useDevice) {
-      const dev = deviceGravity(this.gamma, this.beta);
-      const screen = toScreen(dev.x, dev.y, screenAngle());
-      return { x: screen.x * 1.85, y: screen.y };
+      const screen = rotateDown(
+        Math.sin(clamp(this.gamma, -80, 80) * DEG),
+        Math.sin(clamp(this.beta, -30, 150) * DEG),
+        screenAngle(),
+      );
+      return screen;
     }
     return {
       x: Math.sin(clamp(this.gamma, -80, 80) * DEG),
@@ -1079,10 +1068,8 @@ export class WellSim {
       pitch = -pitchDeg;
     }
     this.lastPitch = pitch;
-    if (this.neutralBeta == null) this.neutralBeta = pitch;
-    const delta = pitch - this.neutralBeta;
-    this.targetSensorX = Math.sin(clamp(roll, -55, 55) * DEG) * 1.2;
-    this.targetSensorY = Math.sin(clamp(delta, -55, 55) * DEG) * 1.2;
+    this.targetSensorX = Math.sin(clamp(roll, -75, 75) * DEG);
+    this.targetSensorY = Math.sin(clamp(pitch, -30, 150) * DEG);
     this.motionMode = true;
     this.useDevice = true;
     this.orientLive = true;
@@ -1094,7 +1081,6 @@ export class WellSim {
   private onOrient = (e: DeviceOrientationEvent) => {
     if (this.ignoreSensor) return;
     if (e.gamma == null || e.beta == null) return;
-    if (Math.abs(e.gamma) < 0.35 && Math.abs(e.beta) < 0.35) return;
     this.applyTilt(e.gamma, e.beta);
   };
 
@@ -1102,15 +1088,22 @@ export class WellSim {
     if (this.ignoreSensor || this.orientLive) return;
     const reading = e.accelerationIncludingGravity;
     if (reading && reading.x != null && reading.y != null) {
-      const mag = Math.hypot(reading.x, reading.y);
-      const unit = mag > 3 ? 9.81 : 1;
-      const x = -reading.x / unit;
-      const y = -reading.y / unit;
-      if (Math.hypot(x, y) > 0.2) {
-        const screen = toScreen(x, y, screenAngle());
-        const roll = (Math.asin(clamp(screen.x, -1, 1)) * 180) / Math.PI;
-        const pitch = (Math.asin(clamp(screen.y, -1, 1)) * 180) / Math.PI;
-        this.applyTilt(roll, pitch > 8 ? pitch : 50);
+      const z = reading.z ?? 0;
+      const mag = Math.hypot(reading.x, reading.y, z);
+      if (mag > 0.35) {
+        const g = mag > 4 ? 9.81 : 1;
+        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+        const spec = ios ? -1 : 1;
+        const ax = (spec * reading.x) / g;
+        const ay = (spec * reading.y) / g;
+        const turned = rotateDown(-ax, -ay, screenAngle());
+        this.targetSensorX = clamp(turned.x, -1.2, 1.2);
+        this.targetSensorY = clamp(turned.y, -1.2, 1.2);
+        this.motionMode = true;
+        this.useDevice = true;
+        this.deviceArmed = true;
+        this.sensorHits += 1;
+        this.lastDeviceEvent = performance.now();
         return;
       }
     }
