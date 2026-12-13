@@ -33,39 +33,40 @@ export function TiltWell() {
       if (req) void Promise.resolve(req()).catch(() => {});
     };
     const ask = () => {
-      if (!gyroLock.current) {
-        gyroLock.current = true;
-        sim.unlock();
-        const DOE = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
-        const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
-        const pending: Promise<string>[] = [];
+      sim.unlock();
+      if (gyroLock.current) {
         try {
-          if (typeof DME.requestPermission === "function") pending.push(DME.requestPermission());
-          if (typeof DOE.requestPermission === "function") pending.push(DOE.requestPermission());
+          goFull();
         } catch {
-          gyroLock.current = false;
+          /* fullscreen is optional */
         }
-        if (gyroLock.current) {
-          if (pending.length === 0) sim.armPhone();
-          else {
-            void Promise.all(pending.map((task) => task.catch(() => "denied"))).then((results) => {
-              if (results.some((result) => result === "granted")) sim.armPhone();
-              else gyroLock.current = false;
-            });
-          }
-        }
+        return;
       }
+      gyroLock.current = true;
+      const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
+      const DOE = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+      let pending: Promise<string> | null = null;
       try {
-        goFull();
+        if (typeof DME.requestPermission === "function") pending = DME.requestPermission();
+        else if (typeof DOE.requestPermission === "function") pending = DOE.requestPermission();
       } catch {
-        /* fullscreen must not block tilt */
+        pending = null;
       }
+      sim.armPhone();
+      if (!pending) return;
+      void pending.then(
+        (result) => {
+          if (result === "granted") sim.armPhone();
+          else gyroLock.current = false;
+        },
+        () => {
+          gyroLock.current = false;
+        },
+      );
     };
     canvas.addEventListener("pointerdown", ask);
-    canvas.addEventListener("touchend", ask);
     return () => {
       canvas.removeEventListener("pointerdown", ask);
-      canvas.removeEventListener("touchend", ask);
       link.close();
       sim.stop();
       simRef.current = null;

@@ -137,6 +137,8 @@ export class WellSim {
   private gravitySensor: { stop: () => void } | null = null;
   private lastDeviceEvent = 0;
   private motionMode = false;
+  private accelLive = false;
+  private lastAccel = 0;
   private sensorX = 0;
   private sensorY = 1;
   private targetSensorX = 0;
@@ -249,6 +251,7 @@ export class WellSim {
     this.gyroBeta = 0;
     this.lastGyroStamp = 0;
     this.listenSensors();
+    this.startGravity();
   }
 
   setHoleOpen(open: boolean) {
@@ -1080,35 +1083,73 @@ export class WellSim {
 
   private onOrient = (e: DeviceOrientationEvent) => {
     if (this.ignoreSensor) return;
+    if (this.accelLive && performance.now() - this.lastAccel < 500) return;
     if (e.gamma == null || e.beta == null) return;
+    if (Math.hypot(e.gamma, e.beta) < 2) return;
     this.applyTilt(e.gamma, e.beta);
   };
 
   private onMotion = (e: DeviceMotionEvent) => {
-    if (this.ignoreSensor || this.orientLive) return;
+    if (this.ignoreSensor) return;
     const reading = e.accelerationIncludingGravity;
     if (reading && reading.x != null && reading.y != null) {
-      const z = reading.z ?? 0;
-      const mag = Math.hypot(reading.x, reading.y, z);
-      if (mag > 0.35) {
-        const g = mag > 4 ? 9.81 : 1;
-        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
-        const spec = ios ? -1 : 1;
-        const ax = (spec * reading.x) / g;
-        const ay = (spec * reading.y) / g;
-        const turned = rotateDown(-ax, -ay, screenAngle());
-        this.targetSensorX = clamp(turned.x, -1.2, 1.2);
-        this.targetSensorY = clamp(turned.y, -1.2, 1.2);
-        this.motionMode = true;
-        this.useDevice = true;
-        this.deviceArmed = true;
-        this.sensorHits += 1;
-        this.lastDeviceEvent = performance.now();
-        return;
-      }
+      this.applyAccel(reading.x, reading.y, reading.z ?? 0);
+      if (this.accelLive) return;
     }
-    this.integrateGyro(e);
+    if (!this.accelLive) this.integrateGyro(e);
   };
+
+  private applyAccel(x: number, y: number, z: number) {
+    if (this.orientLive && performance.now() - this.lastDeviceEvent < 400) return;
+    const mag = Math.hypot(x, y, z);
+    if (mag < 0.45) return;
+    const scale = mag > 4 ? 9.81 : 1;
+    const ios =
+      /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const ax = (ios ? -x : x) / scale;
+    const ay = (ios ? -y : y) / scale;
+    const turned = rotateDown(-ax, ay, screenAngle());
+    this.targetSensorX = clamp(turned.x, -1.25, 1.25);
+    this.targetSensorY = clamp(turned.y, -1.25, 1.25);
+    this.motionMode = true;
+    this.useDevice = true;
+    this.accelLive = true;
+    this.deviceArmed = true;
+    this.sensorHits += 1;
+    this.lastAccel = performance.now();
+    this.lastDeviceEvent = this.lastAccel;
+  }
+
+  private startGravity() {
+    if (this.gravitySensor) return;
+    const Ctor = (
+      window as unknown as {
+        GravitySensor?: new (opts: { frequency: number }) => {
+          x: number;
+          y: number;
+          z: number;
+          start: () => void;
+          stop: () => void;
+          onreading: (() => void) | null;
+          onerror: (() => void) | null;
+        };
+      }
+    ).GravitySensor;
+    if (!Ctor) return;
+    try {
+      const sensor = new Ctor({ frequency: 60 });
+      sensor.onreading = () => this.applyAccel(sensor.x, sensor.y, sensor.z);
+      sensor.onerror = () => {
+        sensor.stop();
+        this.gravitySensor = null;
+      };
+      sensor.start();
+      this.gravitySensor = sensor;
+    } catch {
+      this.gravitySensor = null;
+    }
+  }
 
   private integrateGyro(e: DeviceMotionEvent) {
     const rate = e.rotationRate;

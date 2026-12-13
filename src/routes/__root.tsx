@@ -21,7 +21,7 @@ export const Route = createRootRoute({
       { name: "theme-color", content: "#101412" },
       {
         httpEquiv: "Permissions-Policy",
-        content: "accelerometer=*, gyroscope=*, magnetometer=*",
+        content: "accelerometer=(self), gyroscope=(self), magnetometer=(self)",
       },
     ],
     links: [
